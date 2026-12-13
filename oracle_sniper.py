@@ -2,12 +2,17 @@
 OCI Always Free A1 "sniper".
 
 Keeps trying to launch a VM.Standard.A1.Flex instance until Oracle has capacity,
-then emails you the details. Designed to run from GitHub Actions on a cron, but
-works the same on any Linux box.
+then emails you the details. Designed to run from GitHub Actions, but works the
+same on any Linux box.
 
 SAFE FOR PUBLIC REPOS: GitHub Actions logs of a public repo are public, so this
 script never prints OCIDs, IPs, emails or names of your resources. Everything
 it logs goes through redact(), and the sensitive details are sent only by email.
+
+Workflow outputs written to $GITHUB_OUTPUT:
+  done=true  -> instance obtained (or quota already used): workflow disables itself
+  stop=true  -> fatal config/auth problem: workflow disables itself, no re-trigger
+Neither set -> the workflow queues the next run.
 
 All configuration comes from environment variables (see README.md).
 """
@@ -20,8 +25,22 @@ import time
 from email.message import EmailMessage
 
 import oci
+import requests
 
 IN_GITHUB = os.environ.get("GITHUB_ACTIONS") == "true"
+
+# HTTP statuses that mean "your config is wrong" - retrying will never help.
+FATAL_STATUS = {400, 401, 403, 404}
+# Network problems are temporary: wait and retry.
+NET_ERRORS = (
+    oci.exceptions.RequestException,
+    oci.exceptions.ConnectTimeout,
+    requests.exceptions.RequestException,
+    ConnectionError,
+    TimeoutError,
+)
+MAX_BACKOFF = 180  # seconds; rate-limit backoff never grows past this
+WAIT_RUNNING_SECONDS = 300
 
 # --------------------------------------------------------------------------- #
 # Redaction - nothing identifying may reach the (public) log
@@ -55,8 +74,25 @@ def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {redact(msg)}", flush=True)
 
 
-def fail(msg):
+def set_github_output(key, value):
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"{key}={value}\n")
+
+
+def fail(msg, stop=True):
+    """Fatal error. stop=True tells the workflow to disable itself (no endless loop)."""
     log(f"ERROR: {msg}")
+    if stop:
+        set_github_output("stop", "true")
+        if "EMAIL_TO" in globals():  # config fully loaded, email is possible
+            send_email(
+                "OCI sniper stopped: needs your attention",
+                f"The sniper hit a problem that retrying cannot fix:\n\n{redact(msg)}\n\n"
+                "The workflow has been disabled. Fix the setting, then re-enable it "
+                "in the repo's Actions tab.",
+            )
     sys.exit(1)
 
 
@@ -94,12 +130,25 @@ def parse_shapes(raw):
     return shapes
 
 
+def number(name, default, cast):
+    raw = env(name, str(default))
+    try:
+        return cast(raw)
+    except ValueError:
+        fail(f"{name} must be a number")
+
+
 TENANCY = env("OCI_TENANCY_OCID", required=True)
+
+_key = env("OCI_PRIVATE_KEY", required=True)
+if "\\n" in _key and "\n" not in _key:  # key pasted with literal \n sequences
+    _key = _key.replace("\\n", "\n")
+
 OCI_CONFIG = {
     "user": env("OCI_USER_OCID", required=True),
     "tenancy": TENANCY,
     "fingerprint": env("OCI_FINGERPRINT", required=True),
-    "key_content": env("OCI_PRIVATE_KEY", required=True),
+    "key_content": _key,
     "region": env("OCI_REGION", "ap-mumbai-1"),
 }
 if env("OCI_KEY_PASSPHRASE"):
@@ -122,16 +171,16 @@ SHAPE_CONFIGS = parse_shapes(env("SHAPE_CONFIGS", "2:12,1:6"))
 IS_FLEX = SHAPE.endswith(".Flex")
 if not IS_FLEX:
     SHAPE_CONFIGS = [(0, 0)]
-BOOT_VOLUME_GB = int(env("BOOT_VOLUME_GB", "100"))
+BOOT_VOLUME_GB = number("BOOT_VOLUME_GB", 100, int)
 DISPLAY_NAME = env("DISPLAY_NAME", "free-arm-server")
 OS_NAME = env("OS_NAME", "Canonical Ubuntu")
 OS_VERSION = env("OS_VERSION", "24.04")
 
-RETRY_INTERVAL = int(env("RETRY_INTERVAL_SECONDS", "60"))
-RUN_MINUTES = float(env("RUN_MINUTES", "25"))  # how long one run keeps trying
+RETRY_INTERVAL = number("RETRY_INTERVAL_SECONDS", 60, int)
+RUN_MINUTES = number("RUN_MINUTES", 25, float)  # how long one run keeps trying
 
 SMTP_HOST = env("SMTP_HOST", "smtp.gmail.com")
-SMTP_PORT = int(env("SMTP_PORT", "465"))
+SMTP_PORT = number("SMTP_PORT", 465, int)
 SMTP_USER = env("SMTP_USER")
 SMTP_PASS = env("SMTP_PASS")
 EMAIL_TO = env("EMAIL_TO", SMTP_USER)
@@ -141,13 +190,6 @@ NO_RETRY = oci.retry.NoneRetryStrategy()
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
-
-
-def set_github_output(key, value):
-    path = os.environ.get("GITHUB_OUTPUT")
-    if path:
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(f"{key}={value}\n")
 
 
 def send_email(subject, body):
@@ -256,7 +298,7 @@ def public_ip_of(compute, network, instance_id):
     return None
 
 
-def wait_until_running(compute, instance_id, timeout=600):
+def wait_until_running(compute, instance_id, timeout=WAIT_RUNNING_SECONDS):
     end = time.time() + timeout
     state = None
     while time.time() < end:
@@ -265,6 +307,32 @@ def wait_until_running(compute, instance_id, timeout=600):
             return state
         time.sleep(10)
     return state
+
+
+def report_success(compute, network, inst, size, state):
+    """Mark done FIRST (so the workflow stops even if anything below breaks), then email."""
+    set_github_output("done", "true")
+    ip = None
+    try:
+        ip = public_ip_of(compute, network, inst.id)
+    except Exception as exc:
+        log(f"Could not read public IP: {type(exc).__name__}")
+    mask(ip)
+    ip_text = ip or "(not assigned yet - check the console)"
+    log(f"SUCCESS: instance is {state}. Details sent by email (not logged).")
+    send_email(
+        "OCI instance created",
+        f"Your Oracle Cloud instance is ready.\n\n"
+        f"Name:      {DISPLAY_NAME}\n"
+        f"Shape:     {SHAPE} ({size})\n"
+        f"Region:    {OCI_CONFIG['region']}\n"
+        f"State:     {state}\n"
+        f"Public IP: {ip_text}\n"
+        f"OCID:      {inst.id}\n\n"
+        f"Connect:   ssh -i <your-private-key> ubuntu@{ip_text}\n"
+        f"(Oracle Linux images use the user 'opc' instead of 'ubuntu'.)\n\n"
+        f"The GitHub workflow will now disable itself.\n",
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -290,10 +358,21 @@ def run():
 
     deadline = time.time() + RUN_MINUTES * 60
     attempt = 0
+    rl_streak = 0  # consecutive rate-limit hits, drives the capped backoff
+
     while True:
         attempt += 1
         wait = RETRY_INTERVAL
         limit_hits = 0
+        rate_limited = False
+
+        # Guard against duplicates: a launch whose reply was lost may still have worked.
+        if attempt > 1:
+            existing = find_existing_instance(compute)
+            if existing:
+                log("Instance found (an earlier launch succeeded).")
+                report_success(compute, network, existing, "see console", existing.lifecycle_state)
+                return
 
         for ocpus, mem in SHAPE_CONFIGS:
             size = f"{ocpus:g} OCPU/{mem:g} GB" if IS_FLEX else "fixed size"
@@ -321,8 +400,10 @@ def run():
                     time.sleep(3)
                     continue
                 if err.status == 429:
-                    log(f"#{attempt} rate limited (429) - backing off")
-                    wait = RETRY_INTERVAL * 3
+                    rl_streak += 1
+                    rate_limited = True
+                    wait = min(RETRY_INTERVAL * 2 ** rl_streak, MAX_BACKOFF)
+                    log(f"#{attempt} rate limited (429) - waiting {wait}s")
                     break
                 if err.code == "LimitExceeded" or "limit" in (err.message or "").lower():
                     # Quota partly used elsewhere? A smaller size may still fit.
@@ -337,37 +418,37 @@ def run():
                         set_github_output("done", "true")
                         return
                     continue
-                raise
+                if err.status in FATAL_STATUS:
+                    raise  # config problem: main() stops the workflow
+                log(f"#{attempt} {size}: temporary error {describe_error(err)}")
+                break
+            except NET_ERRORS as err:
+                log(f"#{attempt} {size}: network error {type(err).__name__}, will retry")
+                break
 
             mask(inst.id)
             log(f"Launch accepted with {size}! Waiting for RUNNING...")
-            state = wait_until_running(compute, inst.id)
+            try:
+                state = wait_until_running(compute, inst.id)
+            except Exception as exc:  # launch DID succeed, never lose it over a status read
+                log(f"Could not read status ({type(exc).__name__}); assuming it is fine.")
+                state = "UNKNOWN"
             if state in ("TERMINATED", "TERMINATING"):
                 log(f"Instance went to {state} (capacity reclaimed). Retrying.")
                 continue
 
-            ip = public_ip_of(compute, network, inst.id)
-            mask(ip)
-            ip_text = ip or "(not assigned yet - check the console)"
-            log(f"SUCCESS: instance is {state}. Details sent by email (not logged).")
-            send_email(
-                "OCI instance created",
-                f"Your Oracle Cloud instance is ready.\n\n"
-                f"Name:      {DISPLAY_NAME}\n"
-                f"Shape:     {SHAPE} ({size} RAM)\n"
-                f"Region:    {OCI_CONFIG['region']}\n"
-                f"State:     {state}\n"
-                f"Public IP: {ip_text}\n"
-                f"OCID:      {inst.id}\n\n"
-                f"Connect:   ssh -i <your-private-key> ubuntu@{ip_text}\n"
-                f"(Oracle Linux images use the user 'opc' instead of 'ubuntu'.)\n\n"
-                f"The GitHub workflow will now disable itself.\n",
-            )
-            set_github_output("done", "true")
+            report_success(compute, network, inst, size, state)
             return
 
-        if time.time() + wait > deadline:
-            log(f"No capacity this run ({attempt} attempt(s)). Next scheduled run will retry.")
+        if not rate_limited:
+            rl_streak = 0
+
+        remaining = deadline - time.time()
+        if remaining <= wait:
+            log(f"No capacity this run ({attempt} attempt(s)). Next run will retry.")
+            # Use up the rest of the window so the next run is not queued instantly
+            # (prevents hammering the API when rate limited).
+            time.sleep(max(0, remaining))
             return
         time.sleep(wait)
 
@@ -377,15 +458,22 @@ def main():
     try:
         run()
     except oci.exceptions.ServiceError as err:
-        hint = ""
-        if err.status in (401, 404):
-            hint = " (check OCI_USER_OCID / OCI_TENANCY_OCID / OCI_FINGERPRINT / OCI_PRIVATE_KEY and policies)"
-        fail(describe_error(err) + hint)
+        if err.status in FATAL_STATUS:
+            hint = ""
+            if err.status in (401, 404):
+                hint = (" (check OCI_USER_OCID / OCI_TENANCY_OCID / OCI_FINGERPRINT / "
+                        "OCI_PRIVATE_KEY and policies)")
+            fail(describe_error(err) + hint)
+        log(f"Temporary OCI error: {describe_error(err)}. Retrying on the next run.")
+        time.sleep(60)
+    except NET_ERRORS as err:
+        log(f"Network error: {type(err).__name__}. Retrying on the next run.")
+        time.sleep(60)
     except oci.exceptions.InvalidConfig as err:
         fields = err.args[0] if err.args and isinstance(err.args[0], dict) else {}
         fail(f"Invalid OCI config, check these secrets: {', '.join(fields) or 'unknown'}")
     except Exception as err:
-        fail(f"{type(err).__name__}: {err}")
+        fail(f"Unexpected {type(err).__name__}: {err}")
 
 
 if __name__ == "__main__":
