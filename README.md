@@ -5,7 +5,7 @@ is often unavailable in popular regions such as Mumbai, Hyderabad, Frankfurt or 
 failing with **"Out of host capacity"**.
 
 This project runs on **GitHub Actions** every 15 minutes, retries the launch about once a
-minute, and as soon as Oracle has capacity it creates the instance and **emails you** the
+minute 90sec, and as soon as Oracle has capacity it creates the instance and **emails you** the
 details. After success the workflow **disables itself**.
 
 - Free: GitHub Actions minutes are unlimited for public repositories
