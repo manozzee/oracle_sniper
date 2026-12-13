@@ -7,13 +7,13 @@ name: OCI A1 Sniper
 
 on:
   schedule:
-    # Every 15 min. GitHub cron is best-effort and can start a few minutes late.
-    - cron: "*/15 * * * *"
+    # Off-peak minutes (not :00/:15/:30/:45) so GitHub doesn't drop the run.
+    - cron: "7,37 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
-  actions: write # lets the job disable this workflow after success
+  actions: write # lets the job disable itself or re-trigger itself
 
 concurrency:
   group: oci-sniper
@@ -67,3 +67,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow disable oci-sniper.yml --repo "${{ github.repository }}"
+
+      - name: Re-trigger self (not done yet)
+        # Don't depend on GitHub cron: queue the next run right away.
+        if: steps.snipe.outcome == 'success' && steps.snipe.outputs.done != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run oci-sniper.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"
