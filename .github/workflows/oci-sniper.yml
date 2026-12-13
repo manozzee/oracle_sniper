@@ -37,6 +37,7 @@ jobs:
 
       - name: Try to launch instance
         id: snipe
+        timeout-minutes: 30
         env:
           # --- secrets (account specific, never visible in logs) ---
           OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
@@ -63,14 +64,14 @@ jobs:
         run: python oracle_sniper.py
 
       - name: Disable this workflow (instance obtained)
-        if: steps.snipe.outputs.done == 'true'
+        if: ${{ !cancelled() && (steps.snipe.outputs.done == 'true' || steps.snipe.outputs.stop == 'true') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow disable oci-sniper.yml --repo "${{ github.repository }}"
 
       - name: Re-trigger self (not done yet)
         # Don't depend on GitHub cron: queue the next run right away.
-        if: steps.snipe.outcome == 'success' && steps.snipe.outputs.done != 'true'
+        if: ${{ !cancelled() && steps.snipe.outputs.done != 'true' && steps.snipe.outputs.stop != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run oci-sniper.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"
