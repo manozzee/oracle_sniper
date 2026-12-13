@@ -59,6 +59,7 @@ jobs:
           SHAPE_CONFIGS: ${{ vars.SHAPE_CONFIGS }}
           BOOT_VOLUME_GB: ${{ vars.BOOT_VOLUME_GB }}
           DISPLAY_NAME: ${{ vars.DISPLAY_NAME }}
+          OS_VERSION: ${{ vars.OS_VERSION }}
           RUN_MINUTES: ${{ vars.RUN_MINUTES }}
           RETRY_INTERVAL_SECONDS: ${{ vars.RETRY_INTERVAL_SECONDS }}
         run: python oracle_sniper.py
