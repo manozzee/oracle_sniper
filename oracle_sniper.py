@@ -25,7 +25,6 @@ import time
 from email.message import EmailMessage
 
 import oci
-import requests
 
 IN_GITHUB = os.environ.get("GITHUB_ACTIONS") == "true"
 
@@ -35,10 +34,18 @@ FATAL_STATUS = {400, 401, 403, 404}
 NET_ERRORS = (
     oci.exceptions.RequestException,
     oci.exceptions.ConnectTimeout,
-    requests.exceptions.RequestException,
     ConnectionError,
     TimeoutError,
 )
+_NET_MODULES = {"requests", "urllib3", "httpx", "httpcore", "socket", "ssl", "http", "aiohttp"}
+
+
+def is_network_error(err):
+    """True for connection problems from whatever HTTP library the SDK uses."""
+    if isinstance(err, NET_ERRORS):
+        return True
+    return any(c.__module__.split(".")[0] in _NET_MODULES for c in type(err).__mro__)
+
 MAX_BACKOFF = 180  # seconds; rate-limit backoff never grows past this
 WAIT_RUNNING_SECONDS = 300
 
@@ -473,7 +480,11 @@ def main():
         fields = err.args[0] if err.args and isinstance(err.args[0], dict) else {}
         fail(f"Invalid OCI config, check these secrets: {', '.join(fields) or 'unknown'}")
     except Exception as err:
-        fail(f"Unexpected {type(err).__name__}: {err}")
+        if is_network_error(err):
+            log(f"Network error: {type(err).__name__}. Retrying on the next run.")
+            time.sleep(60)
+        else:
+            fail(f"Unexpected {type(err).__name__}: {err}")
 
 
 if __name__ == "__main__":
