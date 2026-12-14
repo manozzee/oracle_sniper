@@ -75,4 +75,22 @@ jobs:
         if: ${{ !cancelled() && steps.snipe.outputs.done != 'true' && steps.snipe.outputs.stop != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run oci-sniper.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          REPO="${{ github.repository }}"
+          REF="${{ github.ref_name }}"
+          for i in 1 2 3; do
+            if timeout 60 gh workflow run oci-sniper.yml --repo "$REPO" --ref "$REF"; then
+              echo "Next run queued."
+              exit 0
+            fi
+            echo "Re-trigger attempt $i failed, retrying in 20s"
+            sleep 20
+          done
+          echo "gh failed 3 times, trying the REST API instead"
+          curl -fsS --max-time 30 -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/actions/workflows/oci-sniper.yml/dispatches" \
+            -d "{\"ref\":\"$REF\"}"
