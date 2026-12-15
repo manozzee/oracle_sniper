@@ -62,6 +62,7 @@ jobs:
           OS_VERSION: ${{ vars.OS_VERSION }}
           RUN_MINUTES: ${{ vars.RUN_MINUTES }}
           RETRY_INTERVAL_SECONDS: ${{ vars.RETRY_INTERVAL_SECONDS }}
+          RATE_LIMIT_WAIT_SECONDS: ${{ vars.RATE_LIMIT_WAIT_SECONDS }}
         run: python oracle_sniper.py
 
       - name: Disable this workflow (instance obtained)
