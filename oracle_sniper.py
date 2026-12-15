@@ -185,6 +185,8 @@ OS_VERSION = env("OS_VERSION", "24.04")
 
 RETRY_INTERVAL = number("RETRY_INTERVAL_SECONDS", 60, int)
 RUN_MINUTES = number("RUN_MINUTES", 25, float)  # how long one run keeps trying
+SIZE_GAP = number("SIZE_GAP_SECONDS", 15, int)  # (unused now: one size per cycle)
+RATE_LIMIT_WAIT = number("RATE_LIMIT_WAIT_SECONDS", 90, int)  # fixed pause after a 429
 
 SMTP_HOST = env("SMTP_HOST", "smtp.gmail.com")
 SMTP_PORT = number("SMTP_PORT", 465, int)
@@ -366,11 +368,11 @@ def run():
     deadline = time.time() + RUN_MINUTES * 60
     attempt = 0
     rl_streak = 0  # consecutive rate-limit hits, drives the capped backoff
+    limit_seen = set()  # sizes refused with a service-limit error
 
     while True:
         attempt += 1
         wait = RETRY_INTERVAL
-        limit_hits = 0
         rate_limited = False
 
         # Guard against duplicates: a launch whose reply was lost may still have worked.
@@ -381,7 +383,9 @@ def run():
                 report_success(compute, network, existing, "see console", existing.lifecycle_state)
                 return
 
-        for ocpus, mem in SHAPE_CONFIGS:
+        # One request per cycle, rotating through the sizes: same request rate as a
+        # single size (no 429s) while every size still gets its turn.
+        for ocpus, mem in [SHAPE_CONFIGS[(attempt - 1) % len(SHAPE_CONFIGS)]]:
             size = f"{ocpus:g} OCPU/{mem:g} GB" if IS_FLEX else "fixed size"
             details = oci.core.models.LaunchInstanceDetails(
                 compartment_id=COMPARTMENT,
@@ -404,19 +408,19 @@ def run():
             except oci.exceptions.ServiceError as err:
                 if is_capacity_error(err):
                     log(f"#{attempt} {size}: out of capacity")
-                    time.sleep(3)
+                    limit_seen.discard(size)
                     continue
                 if err.status == 429:
                     rl_streak += 1
                     rate_limited = True
-                    wait = min(RETRY_INTERVAL * 2 ** rl_streak, MAX_BACKOFF)
+                    wait = RATE_LIMIT_WAIT
                     log(f"#{attempt} rate limited (429) - waiting {wait}s")
                     break
                 if err.code == "LimitExceeded" or "limit" in (err.message or "").lower():
                     # Quota partly used elsewhere? A smaller size may still fit.
                     log(f"#{attempt} {size}: service limit exceeded")
-                    limit_hits += 1
-                    if limit_hits == len(SHAPE_CONFIGS):
+                    limit_seen.add(size)
+                    if len(limit_seen) == len(SHAPE_CONFIGS):
                         send_email(
                             "OCI sniper stopped: limit exceeded",
                             f"Every size was refused with a limit error:\n{err.message}\n\n"
