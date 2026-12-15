@@ -53,6 +53,8 @@ jobs:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          # --- log timestamps in India time (change via variable LOG_TIMEZONE) ---
+          TZ: ${{ vars.LOG_TIMEZONE || 'Asia/Kolkata' }}
           # --- optional tuning (not secret, visible in logs) ---
           OCI_REGION: ${{ vars.OCI_REGION }}
           SHAPE: ${{ vars.SHAPE }}
