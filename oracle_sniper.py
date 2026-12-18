@@ -185,12 +185,6 @@ OS_VERSION = env("OS_VERSION", "24.04")
 
 RETRY_INTERVAL = number("RETRY_INTERVAL_SECONDS", 60, int)
 RUN_MINUTES = number("RUN_MINUTES", 25, float)  # how long one run keeps trying
-# Safety: never run past the workflow step's own time limit (5 min are kept for the
-# final launch check), otherwise GitHub would kill the script mid-run.
-_step_limit = number("STEP_TIMEOUT_MINUTES", 30, float)
-if RUN_MINUTES > _step_limit - 5:
-    RUN_MINUTES = max(1.0, _step_limit - 5)
-    log(f"RUN_MINUTES capped to {RUN_MINUTES:g} to fit the step time limit.")
 SIZE_GAP = number("SIZE_GAP_SECONDS", 15, int)  # pause between sizes in pair mode
 # Pair mode: every size is tried each cycle, SIZE_GAP seconds apart (more tries per
 # size, more chance of a 429). It switches on automatically when SIZE_GAP_SECONDS is
