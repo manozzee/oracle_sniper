@@ -65,8 +65,6 @@ jobs:
           RUN_MINUTES: ${{ vars.RUN_MINUTES }}
           RETRY_INTERVAL_SECONDS: ${{ vars.RETRY_INTERVAL_SECONDS }}
           RATE_LIMIT_WAIT_SECONDS: ${{ vars.RATE_LIMIT_WAIT_SECONDS }}
-          TRY_ALL_SIZES: ${{ vars.TRY_ALL_SIZES }}
-          SIZE_GAP_SECONDS: ${{ vars.SIZE_GAP_SECONDS }}
         run: python oracle_sniper.py
 
       - name: Disable this workflow (instance obtained)
