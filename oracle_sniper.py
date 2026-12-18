@@ -185,13 +185,7 @@ OS_VERSION = env("OS_VERSION", "24.04")
 
 RETRY_INTERVAL = number("RETRY_INTERVAL_SECONDS", 60, int)
 RUN_MINUTES = number("RUN_MINUTES", 25, float)  # how long one run keeps trying
-SIZE_GAP = number("SIZE_GAP_SECONDS", 15, int)  # pause between sizes in pair mode
-# Pair mode: every size is tried each cycle, SIZE_GAP seconds apart (more tries per
-# size, more chance of a 429). It switches on automatically when SIZE_GAP_SECONDS is
-# set; TRY_ALL_SIZES=true/false overrides that explicitly.
-TRY_ALL_SIZES = env(
-    "TRY_ALL_SIZES", "true" if env("SIZE_GAP_SECONDS") else "false"
-).lower() in ("1", "true", "yes")
+SIZE_GAP = number("SIZE_GAP_SECONDS", 15, int)  # (unused now: one size per cycle)
 RATE_LIMIT_WAIT = number("RATE_LIMIT_WAIT_SECONDS", 90, int)  # fixed pause after a 429
 
 SMTP_HOST = env("SMTP_HOST", "smtp.gmail.com")
@@ -389,14 +383,9 @@ def run():
                 report_success(compute, network, existing, "see console", existing.lifecycle_state)
                 return
 
-        if TRY_ALL_SIZES:
-            configs = SHAPE_CONFIGS  # every size each cycle, SIZE_GAP seconds apart
-        else:
-            # One request per cycle, rotating through the sizes (fewer 429s).
-            configs = [SHAPE_CONFIGS[(attempt - 1) % len(SHAPE_CONFIGS)]]
-        for idx, (ocpus, mem) in enumerate(configs):
-            if idx:
-                time.sleep(SIZE_GAP)
+        # One request per cycle, rotating through the sizes: same request rate as a
+        # single size (no 429s) while every size still gets its turn.
+        for ocpus, mem in [SHAPE_CONFIGS[(attempt - 1) % len(SHAPE_CONFIGS)]]:
             size = f"{ocpus:g} OCPU/{mem:g} GB" if IS_FLEX else "fixed size"
             details = oci.core.models.LaunchInstanceDetails(
                 compartment_id=COMPARTMENT,
