@@ -22,8 +22,7 @@ concurrency:
 jobs:
   snipe:
     runs-on: ubuntu-latest
-    # Raise via variable JOB_TIMEOUT_MINUTES for long runs (GitHub maximum: 360).
-    timeout-minutes: ${{ fromJSON(vars.JOB_TIMEOUT_MINUTES || '35') }}
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:
@@ -38,8 +37,7 @@ jobs:
 
       - name: Try to launch instance
         id: snipe
-        # Raise via variable STEP_TIMEOUT_MINUTES (keep it below the job timeout).
-        timeout-minutes: ${{ fromJSON(vars.STEP_TIMEOUT_MINUTES || '30') }}
+        timeout-minutes: 30
         env:
           # --- secrets (account specific, never visible in logs) ---
           OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
@@ -69,10 +67,6 @@ jobs:
           RATE_LIMIT_WAIT_SECONDS: ${{ vars.RATE_LIMIT_WAIT_SECONDS }}
           TRY_ALL_SIZES: ${{ vars.TRY_ALL_SIZES }}
           SIZE_GAP_SECONDS: ${{ vars.SIZE_GAP_SECONDS }}
-          STEP_TIMEOUT_MINUTES: ${{ vars.STEP_TIMEOUT_MINUTES }}
-          OS_NAME: ${{ vars.OS_NAME }}
-          SMTP_HOST: ${{ vars.SMTP_HOST }}
-          SMTP_PORT: ${{ vars.SMTP_PORT }}
         run: python oracle_sniper.py
 
       - name: Disable this workflow (instance obtained)
